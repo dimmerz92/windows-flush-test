@@ -44,11 +44,12 @@ type method struct {
 	name   string
 	rename string // "plain" or "through"
 	flush  string // what the other process flushes, or empty for nothing
-	access string // how it opens that
+	access string // how it opens that, or "none" to open it for writing and not flush it
 }
 
 var methods = []method{
 	{name: "nothing", rename: "plain"},
+	{name: "folder opened but not flushed", rename: "plain", flush: store, access: "none"},
 	{name: "folder", rename: "plain", flush: store, access: "write"},
 	{name: "write through rename", rename: "through"},
 	{name: "renamed file", rename: "plain", flush: store + `\head`, access: "write"},
@@ -144,6 +145,9 @@ func flush(path, access string) error {
 		syscall.FILE_FLAG_BACKUP_SEMANTICS, 0) // folders can't be opened without the flag
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
+	}
+	if access == "none" {
+		return syscall.CloseHandle(h)
 	}
 	return errors.Join(syscall.FlushFileBuffers(h), syscall.CloseHandle(h))
 }
@@ -327,7 +331,13 @@ func diskpart(lines ...string) error {
 	if err := os.WriteFile(script, []byte(strings.Join(lines, "\r\n")), 0o644); err != nil {
 		return err
 	}
-	return command(exec.Command("diskpart", "/s", script))
+	err := command(exec.Command("diskpart", "/s", script))
+	// On Windows Server 2022, diskpart sometimes crashes on its way out, after doing its work.
+	const heapCorruption = 0xc0000374
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && uint32(exit.ExitCode()) == heapCorruption {
+		return nil
+	}
+	return err
 }
 
 func command(cmd *exec.Cmd) error {
