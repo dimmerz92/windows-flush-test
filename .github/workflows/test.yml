@@ -1,0 +1,44 @@
+name: test
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        size: [100, 4096]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: go build -o C:\Users\Public\flush.exe .
+
+      - name: Cut the power
+        run: C:\Users\Public\flush.exe run "$env:RUNNER_TEMP\disks" ${{ matrix.size }}
+
+      - name: Flush the root of C as a normal user
+        if: always()
+        shell: powershell
+        run: |
+          $password = "Aa1!" + [guid]::NewGuid()
+          $secret = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name plain -Password $secret | Out-Null
+          Add-LocalGroupMember -Group Users -Member plain
+          $user = New-Object PSCredential("$env:COMPUTERNAME\plain", $secret)
+          foreach ($access in "append", "write") {
+            $p = Start-Process C:\Users\Public\flush.exe -ArgumentList "flush", "C:\", $access `
+              -Credential $user -WorkingDirectory C:\Users\Public -Wait -PassThru `
+              -RedirectStandardError "$env:RUNNER_TEMP\$access.txt"
+            $why = Get-Content "$env:RUNNER_TEMP\$access.txt" -Raw
+            $why = "$why".Replace("::error::", "").Trim()
+            echo "::notice title=normal user with $access access::exit code $($p.ExitCode) $why"
+          }
